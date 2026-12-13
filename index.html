@@ -407,7 +407,7 @@
 
 <script>
 'use strict';
-const APP_VERSION = 'ver 4.4';
+const APP_VERSION = 'ver 4.5';
 document.querySelectorAll('.ver').forEach(el => el.textContent = APP_VERSION);
 
 /* =========================================================
@@ -2419,6 +2419,52 @@ async function pickVideoConfig(w, h, fps) {
   }
   return null;
 }
+function loadScript(src, globalName) {
+  if (window[globalName]) return Promise.resolve();
+  return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
+}
+// 元の動画ファイルから音（AAC）をそのまま取り出す。iPhoneの動画（.mov / .mp4）は基本これ。
+// 音を作り直さないので、音質もそのまま・失敗しにくい。
+// 返り値: { hasAudio, aac: { samples, sampleRate, channels, asc } | null }
+async function extractAudioTrack(buf) {
+  await loadScript('vendor/mp4box.js', 'MP4Box');
+  return new Promise(resolve => {
+    const f = MP4Box.createFile();
+    let info = null; const samples = [];
+    f.onError = () => resolve({ hasAudio: null, aac: null });
+    f.onReady = inf => {
+      info = inf;
+      const tr = inf.audioTracks && inf.audioTracks[0];
+      if (!tr) return resolve({ hasAudio: false, aac: null });
+      if (!/^mp4a/.test(tr.codec)) return resolve({ hasAudio: true, aac: null });
+      f.onSamples = (id, user, list) => { for (const x of list) samples.push(x); };
+      f.setExtractionOptions(tr.id, null, { nbSamples: 1e9 });
+      f.start();
+    };
+    buf.fileStart = 0;
+    try { f.appendBuffer(buf); f.flush(); } catch { return resolve({ hasAudio: null, aac: null }); }
+    setTimeout(() => {
+      const tr = info?.audioTracks?.[0];
+      if (!tr) return resolve({ hasAudio: info ? false : null, aac: null });
+      if (!/^mp4a/.test(tr.codec)) return;
+      let asc = null;
+      try {
+        const entry = f.getTrackById(tr.id).mdia.minf.stbl.stsd.entries[0];
+        const dsi = entry.esds.esd.descs[0].descs[0];
+        if (dsi && dsi.data && dsi.data.length >= 2) asc = new Uint8Array(dsi.data);
+      } catch {}
+      const sr = tr.audio.sample_rate, ch = tr.audio.channel_count;
+      if (!asc) {
+        // .mov（iPhone）は設定情報が読めないことがあるので、AAC-LCの設定を自分で作る
+        const idx = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350].indexOf(sr);
+        if (idx >= 0 && ch >= 1 && ch <= 7) asc = new Uint8Array([(2 << 3) | (idx >> 1), ((idx & 1) << 7) | (ch << 3)]);
+      }
+      if (!samples.length || !asc) return resolve({ hasAudio: true, aac: null });
+      resolve({ hasAudio: true, aac: { samples, sampleRate: sr, channels: ch, asc } });
+    }, 0);
+  });
+}
+
 async function decodeAudio(v) {
   try {
     const buf = await (await fetch(v.src)).arrayBuffer();
@@ -2464,9 +2510,22 @@ async function exportVideoFrames(v) {
   const [ow, oh] = [recCanvasSize[0] - recCanvasSize[0] % 2, recCanvasSize[1] - recCanvasSize[1] % 2];
   const vc = await pickVideoConfig(ow, oh, fps);
   if (!vc) return false;
-  const ab = await decodeAudio(v);
-  const ac = await pickAudioConfig(ab);
-  if (ab && !ac) return false;          // 音を入れられないときは録画方式で（音を消さないため）
+  // 音の入れ方：① 元の音をそのままコピー（一番確実）→ ② 音を作り直す → ③ だめなら録画方式（音を消さないため）
+  let copy = null, ab = null, ac = null, hasAudio = null;
+  try {
+    const buf = await (await fetch(v.src)).arrayBuffer();
+    const r = await extractAudioTrack(buf);
+    hasAudio = r.hasAudio; copy = r.aac;
+  } catch (e) { console.warn('音の取り出しに失敗', e); }
+  if (!copy && hasAudio !== false) {
+    ab = await decodeAudio(v);
+    ac = await pickAudioConfig(ab);
+    if (ab) hasAudio = true;
+    if (!ac && hasAudio !== false) {
+      console.warn('音をそのまま入れられないので録画方式にするよ');
+      return false;
+    }
+  }
   await loadMuxer();
 
   state.exporting = true; cancelled = false;
@@ -2482,7 +2541,8 @@ async function exportVideoFrames(v) {
   const muxer = new Muxer({
     target, fastStart: 'in-memory', firstTimestampBehavior: 'offset',
     video: { codec: vc.mux, width: ow, height: oh, frameRate: fps },
-    ...(ac ? { audio: { codec: ac.mux, numberOfChannels: ac.cfg.numberOfChannels, sampleRate: ac.cfg.sampleRate } } : {}),
+    ...(copy ? { audio: { codec: 'aac', numberOfChannels: copy.channels, sampleRate: copy.sampleRate } }
+      : ac ? { audio: { codec: ac.mux, numberOfChannels: ac.cfg.numberOfChannels, sampleRate: ac.cfg.sampleRate } } : {}),
   });
   let encErr = null;
   const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: e => { encErr = e; } });
@@ -2506,7 +2566,17 @@ async function exportVideoFrames(v) {
     await venc.flush();
     if (encErr) throw encErr;
 
-    if (ac && !cancelled) {
+    if (copy && !cancelled) {
+      // 元の音をそのまま入れる（動画の長さまで）
+      const endUs = total / fps * 1e6;
+      const meta = { decoderConfig: { codec: 'mp4a.40.2', sampleRate: copy.sampleRate, numberOfChannels: copy.channels, description: copy.asc } };
+      const t0 = copy.samples[0].cts;
+      copy.samples.forEach((x, k) => {
+        const ts = (x.cts - t0) * 1e6 / x.timescale, dur = x.duration * 1e6 / x.timescale;
+        if (ts >= endUs) return;
+        muxer.addAudioChunkRaw(new Uint8Array(x.data), 'key', Math.round(ts), Math.round(dur), k === 0 ? meta : undefined);
+      });
+    } else if (ac && !cancelled) {
       let aErr = null;
       const aenc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: e => { aErr = e; } });
       aenc.configure(ac.cfg);

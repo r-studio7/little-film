@@ -407,7 +407,7 @@
 
 <script>
 'use strict';
-const APP_VERSION = 'ver 4.3';
+const APP_VERSION = 'ver 4.4';
 document.querySelectorAll('.ver').forEach(el => el.textContent = APP_VERSION);
 
 /* =========================================================
@@ -432,6 +432,9 @@ const BUILTIN_PRESETS = [
   // アナログフィルム風：参考写真（加工前→加工後）の色の変化に合わせた設定。
   // 黒を締めてコントラストを上げ、明るい部分は色を抜いて白っぽく、わずかにマゼンタ寄り
   { id: 'AN', name: 'Analog', p: { exposure: .06, contrast: .21, saturation: .02, temp: .07, tint: .19, highlights: -.16, shadows: -.52, fade: .84, sTint: [.005, .022, .024], hTint: [.04, .038, -.007], hiDesat: .62 } },
+  // ライカ風：深い黒と立体感のあるコントラスト、少し温かいハイライトと青みがかった影、彩度は控えめで落ち着いた色、軽い周辺減光
+  { id: 'LC', name: 'Leica Look', p: { exposure: -.04, contrast: .34, saturation: -.06, temp: .07, tint: .02, highlights: -.2, shadows: -.42, fade: .05, vignette: .3, sTint: [-.008, .006, .02], hTint: [.03, .016, -.004], hiDesat: .25 } },
+  { id: 'LM', name: 'Leica Mono', p: { saturation: -1, contrast: .32, exposure: -.02, highlights: -.15, shadows: -.25, vignette: .2, grain: .12 } },
   { id: 'F1', name: 'Soft Film',   p: { contrast: -.1, saturation: -.1, fade: .35, temp: .15, grain: .25, sTint: [.02, 0, .04], hTint: [.04, .02, 0] } },
   { id: 'W1', name: 'Golden',      p: { temp: .4, exposure: .05, saturation: .1, highlights: -.1, hTint: [.06, .03, -.02] } },
   { id: 'C1', name: 'Cool Air',    p: { temp: -.35, tint: -.05, contrast: .05, saturation: -.05, fade: .15, sTint: [-.02, .01, .05] } },
@@ -443,9 +446,6 @@ const BUILTIN_PRESETS = [
   { id: 'V1', name: 'Vintage',     p: { temp: .25, saturation: -.25, fade: .4, sTint: [0, .03, .05], hTint: [.06, .04, 0], grain: .35, vignette: .3 } },
   { id: 'D1', name: 'Moody',       p: { exposure: -.12, contrast: .15, saturation: -.3, shadows: -.1, temp: -.1, sTint: [0, .02, .04], vignette: .4 } },
   { id: 'M1', name: 'Mono',        p: { saturation: -1, contrast: .2, grain: .3 } },
-  // ライカ風：深い黒と立体感のあるコントラスト、少し温かいハイライトと青みがかった影、彩度は控えめで落ち着いた色、軽い周辺減光
-  { id: 'LC', name: 'Leica Look', p: { exposure: -.04, contrast: .34, saturation: -.06, temp: .07, tint: .02, highlights: -.2, shadows: -.42, fade: .05, vignette: .3, sTint: [-.008, .006, .02], hTint: [.03, .016, -.004], hiDesat: .25 } },
-  { id: 'LM', name: 'Leica Mono', p: { saturation: -1, contrast: .32, exposure: -.02, highlights: -.15, shadows: -.25, vignette: .2, grain: .12 } },
   { id: 'M2', name: 'Matte Mono',  p: { saturation: -1, fade: .4, contrast: -.05, sTint: [.01, .01, .02] } },
 ];
 

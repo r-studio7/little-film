@@ -38,6 +38,9 @@
   .guide { position: absolute; display: none; pointer-events: none; background: #E0457B; z-index: 4; }
   #guideV { width: 2px; margin-left: -1px; } #guideH { height: 2px; margin-top: -1px; }
 
+  #dropOverlay { position: fixed; inset: 0; z-index: 30; display: none; align-items: center; justify-content: center;
+                 background: rgba(245,241,232,.88); border: 3px dashed var(--sub); font-size: 18px; color: var(--text); pointer-events: none; }
+  #dropOverlay.show { display: flex; }
   #stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; padding: 8px 16px; }
   #view { max-width: 100%; max-height: 100%; display: none; touch-action: none; user-select: none; -webkit-user-select: none;
           outline: 1px solid rgba(90,74,58,.25); }
@@ -295,6 +298,8 @@
         <div class="chips" id="styleChips"></div>
         <div id="bgOpts">
           <div class="adj"><label>余白</label><input type="range" id="padR" min="0" max="25" step="0.5" value="6"><span class="val" id="padV">6</span></div>
+          <div class="adj"><label>写真の上下</label><input type="range" id="posYR" min="-100" max="100" step="1" value="0"><span class="val" id="posYV">0</span></div>
+          <p class="textHint" style="margin:0 0 6px">写真を上下にドラッグしても動かせるよ（文字タブで入れた文字は、背景の余白にも置けるよ）</p>
           <div class="colorLbl">背景の色</div>
           <div class="chips" id="bgChips"></div>
         </div>
@@ -333,6 +338,7 @@
     </div>
     <div id="textPane">
       <div class="chips" id="textChips"></div>
+      <button id="copyTextsAll" class="textHint" style="display:none;margin:0 0 8px;text-decoration:underline">この写真の文字を、ほかの写真全部にもコピーする</button>
       <div id="textEditor" hidden>
         <textarea id="textInput" rows="2" placeholder="Little joy"></textarea>
         <div class="chips" id="fontChips" style="padding-top:10px"></div>
@@ -360,6 +366,7 @@
 
 <input type="file" id="file" accept="image/*,video/*" multiple hidden>
 <div id="toast"></div>
+<div id="dropOverlay">ここに写真・動画をドロップしてね</div>
 
 <!-- 書き出し結果 -->
 <div class="modal" id="resultModal">
@@ -400,7 +407,7 @@
 
 <script>
 'use strict';
-const APP_VERSION = 'ver 4.2';
+const APP_VERSION = 'ver 4.3';
 document.querySelectorAll('.ver').forEach(el => el.textContent = APP_VERSION);
 
 /* =========================================================
@@ -436,6 +443,9 @@ const BUILTIN_PRESETS = [
   { id: 'V1', name: 'Vintage',     p: { temp: .25, saturation: -.25, fade: .4, sTint: [0, .03, .05], hTint: [.06, .04, 0], grain: .35, vignette: .3 } },
   { id: 'D1', name: 'Moody',       p: { exposure: -.12, contrast: .15, saturation: -.3, shadows: -.1, temp: -.1, sTint: [0, .02, .04], vignette: .4 } },
   { id: 'M1', name: 'Mono',        p: { saturation: -1, contrast: .2, grain: .3 } },
+  // ライカ風：深い黒と立体感のあるコントラスト、少し温かいハイライトと青みがかった影、彩度は控えめで落ち着いた色、軽い周辺減光
+  { id: 'LC', name: 'Leica Look', p: { exposure: -.04, contrast: .34, saturation: -.06, temp: .07, tint: .02, highlights: -.2, shadows: -.42, fade: .05, vignette: .3, sTint: [-.008, .006, .02], hTint: [.03, .016, -.004], hiDesat: .25 } },
+  { id: 'LM', name: 'Leica Mono', p: { saturation: -1, contrast: .32, exposure: -.02, highlights: -.15, shadows: -.25, vignette: .2, grain: .12 } },
   { id: 'M2', name: 'Matte Mono',  p: { saturation: -1, fade: .4, contrast: -.05, sTint: [.01, .01, .02] } },
 ];
 
@@ -805,7 +815,7 @@ function mainParams() {
   p.grain += state.film.grain;
   p.film = film;
   p.geo = state.geo;
-  p.overlayOn = film.stamp || state.texts.some(t => t.text.trim());
+  p.overlayOn = film.stamp || (!layoutOn() && state.texts.some(t => t.text.trim()));
   return p;
 }
 
@@ -818,7 +828,7 @@ function stampText() {
 // 日付スタンプと文字を1枚の透明キャンバスにまとめて描いて、写真に重ねる
 function ensureStamp(r, w, h) {
   const f = photoFilm();
-  const texts = state.texts.filter(t => t.text.trim());
+  const texts = layoutOn() ? [] : state.texts.filter(t => t.text.trim());
   if (!f.stamp && !texts.length) return;
   const key = [w, h, f.stamp, f.date, f.border, f.frame, fontsVersion, JSON.stringify(texts)].join('|');
   if (key === r.stampKey) return;
@@ -876,7 +886,7 @@ function drawSpaced(g, ln, cx, y, sp) {
 // 文字の範囲（0〜1の比率）
 const measureCtx = document.createElement('canvas').getContext('2d');
 function textBox(t) {
-  const [ow, oh] = outWH();
+  const [ow, oh] = layoutOn() ? layoutSize() : outWH();
   const W = 1000, H = 1000 * (oh / ow || 1);
   const px = Math.min(W, H) * t.size / 100, sp = px * (t.space || 0) / 100;
   measureCtx.font = fontString(t, px);
@@ -1059,7 +1069,9 @@ function composeLayout(g, src, W, H) {
     const m = L.pad * W;
     const sc = Math.min((W - 2 * m) / src.width, (H - 2 * m) / src.height);
     pw = src.width * sc; ph = src.height * sc;
-    px = (W - pw) / 2; py = (H - ph) / 2;
+    // 写真の上下位置（-1 = 一番上、0 = 真ん中、1 = 一番下）
+    const room = Math.max(0, H - 2 * m - ph);
+    px = (W - pw) / 2; py = m + room * (0.5 + (L.posY || 0) / 2);
   } else {
     // 写真を枠いっぱいに（はみ出た分は切り取り、ドラッグでずらせる）
     // 白フチがあるときは、フチの内側いっぱいに
@@ -1078,10 +1090,16 @@ function composeLayout(g, src, W, H) {
     g.restore();
     if (L.style === 'postcard') drawPostcardTitle(g, W, H);
     if (f.stamp) drawDateStamp(g, W, H, f);
+    drawLayoutTexts(g, W, H);
     return { x: px, y: py, w: pw, h: ph };
   }
   g.drawImage(src, px, py, pw, ph);
+  drawLayoutTexts(g, W, H);
   return { x: px, y: py, w: pw, h: ph };
+}
+// インスタ用レイアウトのときは、文字を出来上がり画像の上に描く（余白にも置ける）
+function drawLayoutTexts(g, W, H) {
+  for (const t of state.texts) if (t.text.trim()) drawText(g, t, W, H);
 }
 
 // レトロ枠を出来上がり画像の端に描く（写真に付けるときと同じ見た目：角が少し丸く、ふちがガタガタ）
@@ -1194,9 +1212,28 @@ $('openBtn').onclick = openPicker;
 $('emptyOpen').onclick = openPicker;
 
 $('file').onchange = e => {
-  resetHistory();
   const files = [...e.target.files];
   e.target.value = '';
+  openFiles(files);
+};
+
+// パソコンで写真・動画をドラッグ＆ドロップで開く
+let dragDepth = 0;
+const isFileDrag = e => [...(e.dataTransfer?.types || [])].includes('Files');
+window.addEventListener('dragenter', e => { if (!isFileDrag(e)) return; e.preventDefault(); dragDepth++; $('dropOverlay').classList.add('show'); });
+window.addEventListener('dragover', e => { if (!isFileDrag(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+window.addEventListener('dragleave', e => { if (!isFileDrag(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('dropOverlay').classList.remove('show'); });
+window.addEventListener('drop', e => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault(); dragDepth = 0; $('dropOverlay').classList.remove('show');
+  if (state.exporting) return;
+  const files = [...e.dataTransfer.files].filter(f => /^(image|video)\//.test(f.type) || /\.(jpe?g|png|heic|webp|mov|mp4|m4v)$/i.test(f.name));
+  if (!files.length) return toast('写真か動画をドロップしてね');
+  openFiles(files);
+});
+
+function openFiles(files) {
+  resetHistory();
   const f = files[0];
   if (!f) return;
   const imgs = files.filter(x => !x.type.startsWith('video/'));
@@ -1260,12 +1297,14 @@ function makeThumb(file) {
 }
 
 async function startBatch(files) {
-  state.batch = files.map(file => ({ file, geo: null, view: null, date: null, thumb: '' }));
+  // 始める前に入れていた文字は、最初は全部の写真にコピー（あとは1枚ずつ変えられる）
+  const startTexts = JSON.parse(JSON.stringify(state.texts));
+  state.batch = files.map(file => ({ file, geo: null, view: null, date: null, thumb: '', texts: JSON.parse(JSON.stringify(startTexts)) }));
   state.batchIdx = -1;
   renderBatchBar();
   $('batchBar').style.display = 'block';
   await openBatchItem(0);
-  toast(`${files.length}枚まとめて加工するよ。1枚加工すれば全部に同じ加工がかかるよ`);
+  toast(`${files.length}枚まとめて加工するよ。色やフィルムは全部に、文字・角度は1枚ずつだよ`);
   for (const it of state.batch) { it.thumb = await makeThumb(it.file); renderBatchBar(); }
 }
 
@@ -1279,7 +1318,7 @@ function exitBatch() {
 function renderBatchBar() {
   if (!state.batch) return;
   const n = state.batch.length;
-  $('batchLbl').textContent = `まとめて加工中：${n}枚（タップで切り替え）`;
+  $('batchLbl').textContent = `まとめて加工中：${n}枚（タップで切り替え・文字は1枚ずつ）`;
   $('exportBtn').textContent = `${n}枚保存`;
   const bt = $('batchThumbs'); bt.innerHTML = '';
   state.batch.forEach((it, i) => {
@@ -1297,6 +1336,7 @@ function saveBatchItemState() {
   it.geo = { ...state.geo };
   it.view = { cx: state.layout.cx, cy: state.layout.cy, zoom: state.layout.zoom };
   it.date = state.film.date;
+  it.texts = JSON.parse(JSON.stringify(state.texts));   // 文字は写真ごと
 }
 async function openBatchItem(i) {
   if (!state.batch) return;
@@ -1310,6 +1350,8 @@ async function openBatchItem(i) {
   } else resetGeo(true);
   Object.assign(state.layout, it.view || { cx: 0.5, cy: 0.5, zoom: 1 });
   if (it.date) { state.film.date = it.date; $('stampDate').value = it.date; } else setStampDate(new Date(it.file.lastModified || Date.now()));
+  state.texts = JSON.parse(JSON.stringify(it.texts || []));
+  state.selText = state.texts.length - 1; state.texts.forEach(loadFont); refreshTextUI();
   ready = null;
   renderBatchBar();
   await loadImage(URL.createObjectURL(it.file));
@@ -1861,6 +1903,7 @@ function refreshLayoutUI() {
   $('bgOpts').style.display = L.style === 'simple' ? '' : 'none';
   $('panOpts').style.display = L.style === 'simple' ? 'none' : '';
   const zm = Math.round((L.zoom || 1) * 100); $('zoomR').value = zm; $('zoomV').textContent = zm;
+  const py = Math.round((L.posY || 0) * 100); $('posYR').value = py; $('posYV').textContent = py;
   $('padR').value = +(L.pad * 100).toFixed(1); $('padV').textContent = +(L.pad * 100).toFixed(1);
   colorRow($('bgChips'), LAYOUT_BGS, L.bg, c => setLayout({ bg: c }), 'bg');
   $('capOpts').style.display = L.style === 'postcard' ? '' : 'none';
@@ -1899,6 +1942,7 @@ function applyTitleTemplate(t) {
   setLayout({});
 }
 function buildLayoutUI() {
+  $('posYR').oninput = e => { state.layout.posY = e.target.value / 100; $('posYV').textContent = e.target.value; requestRender(); };
   $('padR').oninput = e => { state.layout.pad = e.target.value / 100; $('padV').textContent = e.target.value; requestRender(); };
   $('capTop').oninput = e => { state.layout.cap.top = e.target.value; setLayout({}); };
   $('capPlace').oninput = e => { state.layout.cap.place = e.target.value; setLayout({}); };
@@ -2056,7 +2100,15 @@ function updateText(patch) {
   requestRender();
 }
 
+function copyTextsToAll() {
+  if (!state.batch) return;
+  if (!confirm('この写真の文字を、ほかの写真全部にコピーする？（ほかの写真の文字は上書きされるよ）')) return;
+  const cur = JSON.stringify(state.texts);
+  state.batch.forEach((it, i) => { if (i !== state.batchIdx) it.texts = JSON.parse(cur); });
+  toast(`${state.batch.length - 1}枚にコピーしたよ`);
+}
 function refreshTextUI(keepInput) {
+  $('copyTextsAll').style.display = state.batch && state.texts.length ? 'block' : 'none';
   const tc = $('textChips');
   tc.innerHTML = '';
   const add = document.createElement('button');
@@ -2142,7 +2194,7 @@ let dragOff = [0, 0];
 // 写真いっぱい／Postcards from：ドラッグで位置、2本指で拡大
 const panPts = new Map();
 let pinch = null;
-function panning() { return state.tab === 'geo' || (state.tab === 'layout' && layoutOn() && state.layout.style !== 'simple'); }
+function panning() { return state.tab === 'geo' || (state.tab === 'layout' && layoutOn()); }
 // 画面に見えている写真の大きさ（px）
 function photoScreenRect() {
   if (layoutOn() && state.layoutRect) {
@@ -2168,6 +2220,15 @@ function panMove(e) {
     return;
   }
   const L = state.layout, lv = $('layoutView'), k = lv.width / lv.getBoundingClientRect().width, q = state.layoutRect;
+  if (L.style === 'simple') {
+    // 背景＋余白：写真を上下にずらす
+    const [, H] = layoutSize(), room = H - 2 * L.pad * lv.width - (q ? q.h : 0);
+    if (room < 2) return;   // 写真が縦いっぱいで動かす余白がないとき
+    L.posY = Math.min(1, Math.max(-1, (L.posY || 0) + (e.clientY - prev.y) * k * 2 / room));
+    const v = Math.round(L.posY * 100); $('posYR').value = v; $('posYV').textContent = v;
+    requestRender();
+    return;
+  }
   if (panPts.size >= 2 && pinch) {
     const [a, b] = [...panPts.values()];
     L.zoom = Math.min(4, Math.max(1, pinch.zoom * Math.hypot(a.x - b.x, a.y - b.y) / pinch.dist));
@@ -2179,6 +2240,12 @@ function panMove(e) {
   requestRender();
 }
 
+// 文字の位置：レイアウト中は出来上がり画像全体、ふだんは写真の中の位置（0〜1）
+function textPos(e) {
+  if (!layoutOn()) return pointerPos(e);
+  const b = $('layoutView').getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), Math.min(1, Math.max(0, (e.clientY - b.top) / b.height))];
+}
 function onSurfaceDown(e) {
   const surf = e.currentTarget;
   if (state.dropper) {
@@ -2194,7 +2261,7 @@ function onSurfaceDown(e) {
   }
   if (state.tab === 'text' && state.texts.length) {
     // 触ったところにある文字をつかむ（つかんだ位置のまま動く＝ジャンプしない）
-    const [x, y] = pointerPos(e);
+    const [x, y] = textPos(e);
     let best = -1, bestArea = Infinity;
     state.texts.forEach((t, i) => {
       const b = textBox(t), m = 0.04;
@@ -2215,7 +2282,7 @@ for (const surf of [view, $('layoutView')]) {
   surf.addEventListener('pointermove', e => {
     if (dropping) { showLoupe(e, sampleAt(e)); return; }
     if (panPts.has(e.pointerId)) { panMove(e); return; }
-    if (dragging) { const [x, y] = pointerPos(e); moveText(x + dragOff[0], y + dragOff[1]); }
+    if (dragging) { const [x, y] = textPos(e); moveText(x + dragOff[0], y + dragOff[1]); }
   });
   surf.addEventListener('pointerup', e => {
     if (dropping) {
@@ -2242,7 +2309,7 @@ function photoClientRect() {
   return view.getBoundingClientRect();
 }
 function showGuides(v, h) {
-  const r = photoClientRect(), sr = $('stage').getBoundingClientRect();
+  const r = layoutOn() ? $('layoutView').getBoundingClientRect() : photoClientRect(), sr = $('stage').getBoundingClientRect();
   const gv = $('guideV'), gh = $('guideH');
   gv.style.display = v ? 'block' : 'none'; gh.style.display = h ? 'block' : 'none';
   if (v) Object.assign(gv.style, { left: (r.left - sr.left + r.width / 2) + 'px', top: (r.top - sr.top) + 'px', height: r.height + 'px' });
@@ -2616,6 +2683,7 @@ buildFilm();
 buildTextUI();
 buildFavList();
 $('undoBtn').onclick = undo;
+$('copyTextsAll').onclick = copyTextsToAll;
 $('redoBtn').onclick = redo;
 buildGeo();
 buildLayoutUI();

@@ -19,7 +19,7 @@ node tools/littlefilm-batch.js --in <写真フォルダ> --out <書き出し先>
 - フィルム: `--grain 30 --leak 20 --halation 20 --dust 10 --frame 30 --border 0 --stamp`
 
 サイズ: none / 4:5 / 3:4 / 5:4 / 4:3 / 1:1 / 9:16。スタイル: simple / fill / postcard。
-プリセットID: OR, AN, F1, W1, C1, B1, P1, R1, G1, T1, V1, D1, M1, M2。
+プリセットID: OR, AN, F1, W1, C1, B1, P1, R1, G1, T1, V1, D1, M1, LC（ライカ風）, LM（ライカ風モノクロ）, M2。
 Playwright が必要（この環境には入っている）。動画は対象外（アプリで1本ずつ）。
 
 ## 開発メモ
